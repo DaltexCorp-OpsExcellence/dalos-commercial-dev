@@ -92,7 +92,7 @@ window.CRM = (function(){
     var s={
       key:r.container_key, cn:r.container_number||r.container_key, season:r.season_id||null,
       client:r.client||'—', sub:r.subclient||'—', country:r.country||'',
-      region:r.region_id||'unassigned', product:r.product_id?(r.product_id.charAt(0).toUpperCase()+r.product_id.slice(1)):'—', productId:r.product_id||null,
+      region:r.region_id||'unassigned', product:r.product_label||prodLabelOf(r.product_id), productId:r.product_id||null,   /* Other crops → actual crop (product_label) */
       variety:varieties[0]||'—', varieties:varieties.length>1?varieties:null,
       cartons:num(r.carton_count), pallets:num(r.pallet_count), netTons:num(r.net_weight), grossKg:num(r.gross_weight),
       vessel:r.vessel||'—', shippingLine:r.shipping_line||'—', port:r.receiving_port||'—', departurePort:r.departure_port||'—',
@@ -125,6 +125,8 @@ window.CRM = (function(){
 
   /* ── derived / classification ── */
   function shipProduct(s){ return s.product||'—'; }
+  /* product id → display label (other_crops → 'Other crops'; voyages carry the actual crop in product_label) */
+  function prodLabelOf(id){ if(!id) return '—'; var t=String(id).replace(/_/g,' '); return t.charAt(0).toUpperCase()+t.slice(1); }
   function shipCountry(s){ return s.country||'—'; }
   function shipInvoice(s){ return s.invoice||'—'; }
   function noCqc(s){ return s.coverage!=='cqc'; }
@@ -1551,7 +1553,7 @@ window.CRM = (function(){
       id:s.claimId||null,
       loaded_version:(claimLoaded&&claimLoaded.updated_at)||null,
       season_id:(s.claimId&&claimLoaded&&claimLoaded.season_id)||SEASON,   /* new = open season; edit = claim's own season */
-      product_id:txtOrNull((s.product||'').toLowerCase()),
+      product_id:txtOrNull(s.productId||(s.product||'').toLowerCase()),
       container_number:s.cn, voyage_key:s.key,
       client:txtOrNull(s.client), sub_client:txtOrNull(s.sub), country:txtOrNull(s.country),
       bl_number:bl.value.trim(),
@@ -1636,7 +1638,7 @@ window.CRM = (function(){
     if(!gradeSel){ toast('Pick a grade — A, B or C.'); return; }
     var causeVal=$('gradeCause')?$('gradeCause').value:'';
     if(!causeVal){ toast('Pick a QC state.'); if($('gradeCause')) $('gradeCause').focus(); return; }
-    var payload={ season_id:SEASON, product_id:txtOrNull((s.product||'').toLowerCase()), container_number:s.cn, voyage_key:s.key,
+    var payload={ season_id:SEASON, product_id:txtOrNull(s.productId||(s.product||'').toLowerCase()), container_number:s.cn, voyage_key:s.key,
       client:txtOrNull(s.client), country:txtOrNull(s.country), grade:gradeSel,
       cause:causeVal, comments:txtOrNull($('gradeComments')&&$('gradeComments').value),
       graded_by:USER&&USER.id||null };
@@ -1807,7 +1809,7 @@ window.CRM = (function(){
       originClient:x.origin_client||'—', originSub:x.origin_sub_client||'—', originRegion:x.origin_region_id||null,
       client:x.target_client||'—', sub:x.target_sub_client||'—', country:x.country||'',
       region:x.target_region_id||'unassigned',
-      product:x.product_id?(x.product_id.charAt(0).toUpperCase()+x.product_id.slice(1)):'—', productId:x.product_id||null,
+      product:prodLabelOf(x.product_id), productId:x.product_id||null,
       variety:vs[0]||'—', varieties:vs.length>1?vs:null,
       cartons:num(x.total_cartons), pallets:0, netTons:num(x.total_net_tons), grossKg:0,
       vessel:'—', shippingLine:'—', port:'—', departurePort:'—',
@@ -2010,7 +2012,7 @@ window.CRM = (function(){
     if(!rows.length){ toast('Nothing selected to redirect.'); return; }
     var sub=$('rdSub')?$('rdSub').value:'';
     var payload={
-      season_id:SEASON, product_id:txtOrNull((s.product||'').toLowerCase()),
+      season_id:SEASON, product_id:txtOrNull(s.productId||(s.product||'').toLowerCase()),
       container_number:s.cn, voyage_key:s.key,
       origin_client:txtOrNull(s.client), origin_sub_client:txtOrNull(s.sub),
       target_client:client, target_sub_client:txtOrNull(sub), country:txtOrNull(s.country),
@@ -2083,7 +2085,7 @@ window.CRM = (function(){
       if(currentTab!=='redirects'||!MOUNTED) return;
       var list=(data||[]);
       if(currentRegion!=='all') list=list.filter(function(x){return x.origin_region_id===currentRegion||x.target_region_id===currentRegion;});
-      if(currentProduct!=='all') list=list.filter(function(x){return (x.product_id||'')===String(currentProduct).toLowerCase();});
+      if(currentProduct!=='all') list=list.filter(function(x){return prodLabelOf(x.product_id)===currentProduct;});
       var q=(currentQuery||'').toLowerCase();
       if(q) list=list.filter(function(x){return [x.redirect_ref,x.origin_client,x.target_client,x.target_sub_client,x.container_number,x.source_invoice_no,x.invoice_no].join(' ').toLowerCase().indexOf(q)>=0;});
       var head='<div class="section-title"><span class="section-title-bar"></span>Redirects <span class="section-count">'+list.length+' active</span></div>';
@@ -2183,7 +2185,7 @@ window.CRM = (function(){
     var conts=visibleShipments().filter(function(s){return s.invoice===inv;});
     if(!conts.length) return;
     var c0=conts[0];
-    invCtx={inv:inv,client:c0.client,sub:c0.sub,country:c0.country,region:c0.region,product:c0.product,conts:conts,invSeason:c0.season||SEASON};   /* the invoice's own season */
+    invCtx={inv:inv,client:c0.client,sub:c0.sub,country:c0.country,region:c0.region,product:c0.product,productId:c0.productId,conts:conts,invSeason:c0.season||SEASON};   /* the invoice's own season */
     Promise.all(conts.map(ensureRows)).then(function(){ invSeedRows(); then(); });
   }
   function invSeedRows(){
@@ -2354,7 +2356,7 @@ window.CRM = (function(){
     var rows=[]; invPL.forEach(function(r){ if(r.on){ rows.push({ship_container:r.cn, ship_carta:r.carta||null, variety:r.v, farm:r.farm, packhouse:r.ph, cartons:r.ctn, net_tons:r.tons}); } });
     if(!rows.length){ toast('Tick at least one part-load.'); return; }
     var payload={ id:invCtx.claimId||null, loaded_version:invCtx.loaded||null,
-      season_id:invCtx.season||SEASON, product_id:txtOrNull((invCtx.product||'').toLowerCase()), container_number:rows[0].ship_container,
+      season_id:invCtx.season||SEASON, product_id:txtOrNull(invCtx.productId||(invCtx.product||'').toLowerCase()), container_number:rows[0].ship_container,
       anchor:'invoice', invoice_no:invCtx.inv, scope:'part', status:'open',
       client:txtOrNull(invCtx.client), sub_client:txtOrNull(invCtx.sub), country:txtOrNull(invCtx.country),
       bl_number:bl.value.trim(), reason:txtOrNull($('icReason')&&$('icReason').value), client_ref:txtOrNull($('icRef')&&$('icRef').value),
@@ -2376,7 +2378,7 @@ window.CRM = (function(){
     if(!rows.length){ toast('Tick at least one part-load.'); return; }
     var sub=$('irSub')?$('irSub').value:'';
     var payload={ id:invCtx.redirectId||null, loaded_version:invCtx.loaded||null,
-      season_id:invCtx.season||SEASON, product_id:txtOrNull((invCtx.product||'').toLowerCase()), container_number:rows[0].ship_container,
+      season_id:invCtx.season||SEASON, product_id:txtOrNull(invCtx.productId||(invCtx.product||'').toLowerCase()), container_number:rows[0].ship_container,
       anchor:'invoice', source_invoice_no:invCtx.inv, scope:'part', status:'active',
       origin_client:txtOrNull(invCtx.client), origin_sub_client:txtOrNull(invCtx.sub), country:txtOrNull(invCtx.country),
       target_client:client, target_sub_client:txtOrNull(sub), invoice_no:txtOrNull($('irInv')&&$('irInv').value),
