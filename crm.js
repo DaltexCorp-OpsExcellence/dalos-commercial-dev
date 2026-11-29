@@ -127,6 +127,19 @@ window.CRM = (function(){
   function shipProduct(s){ return s.product||'—'; }
   /* product id → display label (other_crops → 'Other crops'; voyages carry the actual crop in product_label) */
   function prodLabelOf(id){ if(!id) return '—'; var t=String(id).replace(/_/g,' '); return t.charAt(0).toUpperCase()+t.slice(1); }
+  /* claim Reason list per product: crop-specific reasons only where they apply (grape berry reasons → grapes only).
+     A saved reason that is not in the list (e.g. bulk-loaded 'Waste' / 'Market Support') is kept as the selected option,
+     so opening and re-saving a claim never blanks its reason. */
+  var CLAIM_REASONS_HEAD=['Decay / rot on arrival','Temperature abuse in transit'];
+  var CLAIM_REASONS_TAIL=['Short weight','Wrong variety / spec','Late arrival / missed market','Documentation','Other'];
+  var CLAIM_REASONS_BY_PRODUCT={ grapes:['Soft / overripe berries','Shatter / loose berries'] };
+  function fillClaimReasons(selId, productId, current){
+    var el=$(selId); if(!el) return;
+    var list=CLAIM_REASONS_HEAD.concat(CLAIM_REASONS_BY_PRODUCT[String(productId||'').toLowerCase()]||[], CLAIM_REASONS_TAIL);
+    if(current && list.indexOf(current)<0) list.unshift(current);
+    el.innerHTML=list.map(function(o){ return '<option>'+esc(o)+'</option>'; }).join('');
+    el.value=current||list[0];
+  }
   function shipCountry(s){ return s.country||'—'; }
   function shipInvoice(s){ return s.invoice||'—'; }
   function noCqc(s){ return s.coverage!=='cqc'; }
@@ -1414,7 +1427,7 @@ window.CRM = (function(){
     /* reset every field, then repopulate from the server record if there is one */
     ['claimValue','salePrice','claimPct','blNumber','claimClaimant','claimClaimantEmail',
      'claimClientRef','claimDeadline','claimNotes','partPallets','partCartons','partNetTons','settledValue'].forEach(function(id){ setVal(id,''); });
-    if($('claimReason')) $('claimReason').selectedIndex=0;
+    fillClaimReasons('claimReason', s.productId, null);
     if($('claimResolution')) $('claimResolution').selectedIndex=0;
     if($('claimIncoterm')) $('claimIncoterm').selectedIndex=0;
     var pf=$('potFlag'); if(pf){ pf.checked=false; }
@@ -1466,7 +1479,7 @@ window.CRM = (function(){
       setVal('salePrice',c.sale_price_per_ton); setVal('claimPct',c.claim_pct);
       if(c.claimed_currency&&$('claimCurrency')) $('claimCurrency').value=c.claimed_currency;
       if(c.incoterm&&$('claimIncoterm')) $('claimIncoterm').value=c.incoterm;
-      if(c.reason&&$('claimReason')) $('claimReason').value=c.reason;
+      fillClaimReasons('claimReason', claimCtx.productId, c.reason||null);
       if(c.resolution_type&&$('claimResolution')) $('claimResolution').value=c.resolution_type;
       if(c.settled_value!=null) setVal('settledValue',c.settled_value);
       var pf2=$('potFlag'); if(pf2){ pf2.checked=!!c.potential; togglePotential(); }
@@ -2251,7 +2264,7 @@ window.CRM = (function(){
   function openInvClaim(inv){ invMode='claim'; _openInv(inv,function(){
     invCtx.claimId=null; invCtx.loaded=null; invCtx.season=invCtx.invSeason;   /* new claim = the invoice's season, not the open one */
     $('icInv').textContent=invCtx.inv; $('icSub').textContent=invCtx.client+' · '+(regionLabel[invCtx.region]||invCtx.region)+' · '+invCtx.conts.length+' containers';
-    ['icBl','icVal','icRef','icNotes','icSettled'].forEach(function(id){ setVal(id,''); }); if($('icReason'))$('icReason').selectedIndex=0; if($('icCur'))$('icCur').selectedIndex=0; if($('icRes'))$('icRes').selectedIndex=0;
+    ['icBl','icVal','icRef','icNotes','icSettled'].forEach(function(id){ setVal(id,''); }); fillClaimReasons('icReason', invCtx.productId, null); if($('icCur'))$('icCur').selectedIndex=0; if($('icRes'))$('icRes').selectedIndex=0;
     if($('icCancel'))$('icCancel').style.display='none'; if($('icSave'))$('icSave').textContent='Raise claim';
     buildInvPicker(); invRender(); openModal('invClaimModal'); }); }
   function openInvEditClaim(id){ invMode='claim';
@@ -2264,7 +2277,7 @@ window.CRM = (function(){
         invPL.forEach(function(pr){ pr.on=crows.some(function(cr){ return invNcn(cr.ship_container)===invNcn(pr.cn)&&(cr.variety||'')===(pr.v||'')&&(cr.farm||'')===(pr.farm||'')&&(cr.packhouse||'')===(pr.ph||''); }); });
         $('icInv').textContent=c.invoice_no; $('icSub').textContent=invCtx.client+' · edit '+(c.claim_ref||'');
         setVal('icBl',c.bl_number); setVal('icVal',c.claimed_value); setVal('icRef',c.client_ref); setVal('icNotes',c.notes); setVal('icSettled',c.settled_value);
-        if(c.reason&&$('icReason'))$('icReason').value=c.reason; if(c.claimed_currency&&$('icCur'))$('icCur').value=c.claimed_currency; if(c.resolution_type&&$('icRes'))$('icRes').value=c.resolution_type;
+        fillClaimReasons('icReason', invCtx.productId, c.reason||null); if(c.claimed_currency&&$('icCur'))$('icCur').value=c.claimed_currency; if(c.resolution_type&&$('icRes'))$('icRes').value=c.resolution_type;
         if($('icCancel'))$('icCancel').style.display='inline'; if($('icSave'))$('icSave').textContent='Save claim';
         buildInvPicker(); invRender(); openModal('invClaimModal');
       });
