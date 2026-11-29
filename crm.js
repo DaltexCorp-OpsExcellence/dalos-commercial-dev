@@ -478,7 +478,7 @@ window.CRM = (function(){
   }
 
   /* ── Approvals (leadership settlement review queue) ── */
-  function loadApprover(){ return SB.rpc('crm_can_approve_claims').then(function(r){ IS_APPROVER=!(r&&r.error)&&!!(r&&r.data); }).catch(function(){ IS_APPROVER=false; }); }
+  function loadApprover(){ return SB.rpc('crm_can_approve_claims').then(function(r){ IS_APPROVER=!(r&&r.error)&&!!(r&&r.data); }).catch(function(){ IS_APPROVER=false; }).then(function(){ return pvReady(); }).then(function(){ if(PV_SCOPE) IS_APPROVER=!!PV_SCOPE.approver; }); }
   function loadClaimSettings(){ return SB.from('crm_claim_settings').select('settlement_threshold,threshold_currency').limit(1).then(function(r){ var x=(r&&r.data&&r.data[0])||{}; CLAIM_SETTINGS={threshold:Number(x.settlement_threshold)||0, currency:x.threshold_currency||null}; }).catch(function(){ CLAIM_SETTINGS={threshold:0,currency:null}; }); }
   function saveThreshold(){
     if(!IS_ADMIN){ toast('Only admins can change the threshold.'); return; }
@@ -497,6 +497,7 @@ window.CRM = (function(){
       if(currentTab!=='approvals'||!MOUNTED) return;
       if(res&&res.error){ vc.innerHTML='<div class="empty-state">Failed to load approvals — '+esc(res.error.message||'')+'</div>'; return; }
       var list=(res&&res.data)||[];
+      if(PV_SCOPE&&!PV_SCOPE.approver) list=list.filter(function(x){ return pvIn(x.region_id); });
       if(currentRegion!=='all') list=list.filter(function(x){return x.region_id===currentRegion;});
       var qq=(currentQuery||'').toLowerCase();
       if(qq) list=list.filter(function(x){return [x.claim_ref,x.client,x.sub_client,x.container_number,x.invoice_no].join(' ').toLowerCase().indexOf(qq)>=0;});
@@ -1795,18 +1796,44 @@ window.CRM = (function(){
       BAND_MAP={}; ((res&&res.data)||[]).forEach(function(r){ BAND_MAP[r.raw_lc]=r.band; });
     });
   }
+  /* ── Admin preview scope (STAGING ONLY, 2026-11-29): while "View as…" previews a person, the
+     Shipments / Dashboard / Claims / Redirects / Approvals data is cut down in the browser to what
+     the server would return for THAT person (region_members, same rule as crm_voyages / claims RLS).
+     admin / power_user / marketing → everything. Fails closed (no regions) if the lookup errors. ── */
+  var PV_SCOPE=null, PV_READY=null;
+  function pvLoadScope(){
+    var id=null; try{ id=localStorage.getItem('crmPreviewLeadUser'); }catch(e){}
+    PV_SCOPE=null;
+    if(!id||!lmPvAllowed()||!SB) return Promise.resolve();
+    return Promise.all([
+      SB.from('users').select('role').eq('id',id),
+      SB.from('region_members').select('region_id').eq('user_id',id),
+      SB.from('crm_claim_approvers').select('user_id').eq('user_id',id)
+    ]).then(function(r){
+      if(r[0]&&r[0].error) throw r[0].error; if(r[1]&&r[1].error) throw r[1].error;
+      var role=(((r[0]&&r[0].data)||[])[0]||{}).role||'';
+      var appr=!!(((r[2]&&r[2].data)||[]).length);
+      if(role==='admin'||role==='power_user'){ PV_SCOPE={all:true,approver:true,role:role}; return; }
+      if(role==='marketing'){ PV_SCOPE={all:true,approver:appr,role:role}; return; }
+      var m={}; if(role==='commercial') ((r[1]&&r[1].data)||[]).forEach(function(x){ if(x.region_id) m[x.region_id]=true; });
+      PV_SCOPE={all:false,regions:m,approver:appr,role:role};
+    }).catch(function(){ PV_SCOPE={all:false,regions:{},approver:false,role:'?'}; });
+  }
+  function pvReady(){ return PV_READY||(PV_READY=pvLoadScope()); }
+  function pvIn(rid){ return !PV_SCOPE||PV_SCOPE.all||!!PV_SCOPE.regions[rid||'unassigned']; }
+  function pvRedirOk(x){ return pvIn(x.origin_region_id)||pvIn(x.target_region_id); }
   function loadVoyages(){
     var out=[];
+    return pvReady().then(function(){ return page(0); });
     function page(from){
       return SB.from('crm_voyages').select('*').eq('season_id',SEASON).order('eta',{ascending:false,nullsFirst:false}).range(from,from+999).then(function(res){
         if(res&&res.error) throw res.error;
         var data=(res&&res.data)||[];
         out=out.concat(data);
         if(data.length===1000) return page(from+1000);
-        SHIPMENTS=out.map(mapVoyage);
+        SHIPMENTS=out.filter(function(r){ return pvIn(r.region_id); }).map(mapVoyage);
       });
     }
-    return page(0);
   }
   /* ── redirected-IN goods: synthesise a target-side shipment per active redirect.
      CRM-owned only — we NEVER write shipments (the sync job orphan-deletes). These
@@ -1837,11 +1864,11 @@ window.CRM = (function(){
     };
   }
   function loadRedirIn(){
-    return SB.from('crm_redirections')
+    return pvReady().then(function(){ return SB.from('crm_redirections')
       .select('id,redirect_ref,status,anchor,season_id,product_id,source_invoice_no,container_number,origin_client,origin_sub_client,origin_region_id,target_client,target_sub_client,target_region_id,country,invoice_no,total_cartons,total_net_tons,scope,created_at,crm_redirection_rows(variety,farm,packhouse,carton_type,carta,cartons,net_tons)')
       .eq('season_id',SEASON).neq('status','cancelled')
-      .then(function(res){ if(res&&res.error) throw res.error; REDIR_IN=((res&&res.data)||[]).map(mapRedirIn); })
-      .catch(function(){ REDIR_IN=[]; });   /* redirected-in is additive — never block the CRM if it fails */
+      .then(function(res){ if(res&&res.error) throw res.error; REDIR_IN=((res&&res.data)||[]).filter(pvRedirOk).map(mapRedirIn); })
+      ; }).catch(function(){ REDIR_IN=[]; });   /* redirected-in is additive — never block the CRM if it fails */
   }
   /* generic paged fetch — PostgREST silently caps unpaged reads at 1000 rows (P3). makeQuery() returns a fresh builder each page. */
   function crmFetchAll(makeQuery){
@@ -2070,16 +2097,16 @@ window.CRM = (function(){
   /* ══════════════ Invoices tab (invoice-level claims & redirects) ══════════════ */
   var invRedirMap=null;   /* {byInv:{}, byCont:{}} loaded lazily for the activity chips */
   function loadInvRedirs(){
-    return crmFetchAll(function(){ return SB.from('crm_redirections').select('container_number,source_invoice_no,status').eq('season_id',SEASON).neq('status','cancelled'); }).then(function(data){
+    return crmFetchAll(function(){ return SB.from('crm_redirections').select('container_number,source_invoice_no,status,origin_region_id,target_region_id').eq('season_id',SEASON).neq('status','cancelled'); }).then(function(data){
       var m={byInv:{},byCont:{}};
-      (data||[]).forEach(function(x){ if(x.source_invoice_no) m.byInv[x.source_invoice_no]=true; if(x.container_number) m.byCont[invNcn(x.container_number)]=true; });
+      (data||[]).filter(pvRedirOk).forEach(function(x){ if(x.source_invoice_no) m.byInv[x.source_invoice_no]=true; if(x.container_number) m.byCont[invNcn(x.container_number)]=true; });
       invRedirMap=m;
     }).catch(function(){ invRedirMap={byInv:{},byCont:{}}; });
   }
   var claimSettledMap=null;   /* claim_id -> {v,c} for closed/settled claims, so the value shown reflects the negotiated amount */
   function loadClaimSettled(){
-    return crmFetchAll(function(){ return SB.from('crm_claims').select('id,settled_value,settled_currency').eq('season_id',SEASON).not('settled_value','is',null); }).then(function(data){
-      var m={}; (data||[]).forEach(function(x){ m[x.id]={v:x.settled_value,c:x.settled_currency}; }); claimSettledMap=m;
+    return crmFetchAll(function(){ return SB.from('crm_claims').select('id,region_id,settled_value,settled_currency').eq('season_id',SEASON).not('settled_value','is',null); }).then(function(data){
+      var m={}; (data||[]).filter(function(x){ return pvIn(x.region_id); }).forEach(function(x){ m[x.id]={v:x.settled_value,c:x.settled_currency}; }); claimSettledMap=m;
     }).catch(function(){ claimSettledMap={}; });
   }
   function claimValueHtml(c, withSub){
@@ -2096,7 +2123,7 @@ window.CRM = (function(){
     vc.innerHTML='<div class="section-title"><span class="section-title-bar"></span>Redirects</div><div class="table-wrap"><div class="hint" style="padding:14px">Loading redirects…</div></div>';
     crmFetchAll(function(){ return SB.from('crm_redirections').select('id,redirect_ref,status,anchor,product_id,source_invoice_no,container_number,origin_client,origin_region_id,target_client,target_sub_client,target_region_id,invoice_no,total_cartons,total_net_tons,created_at').eq('season_id',SEASON).neq('status','cancelled').order('created_at',{ascending:false}); }).then(function(data){
       if(currentTab!=='redirects'||!MOUNTED) return;
-      var list=(data||[]);
+      var list=(data||[]).filter(pvRedirOk);
       if(currentRegion!=='all') list=list.filter(function(x){return x.origin_region_id===currentRegion||x.target_region_id===currentRegion;});
       if(currentProduct!=='all') list=list.filter(function(x){return prodLabelOf(x.product_id)===currentProduct;});
       var q=(currentQuery||'').toLowerCase();
@@ -2547,6 +2574,7 @@ window.CRM = (function(){
     /* loadVoyages has no data dependency on the four lookups, so fire it alongside them instead of chaining — removes one round-trip from time-to-dashboard */
     var loaders=[loadRegions(),loadCountryMap(),loadOverrides(),loadScoreBands(),loadVoyages(),loadClaimSettled(),loadRedirIn(),loadApprover(),loadClaimSettings()];
     if(CRM_REGION_RULES_V2) loaders.push(loadRulesV2(),loadAliasesV2(),loadEntitiesV2());
+    if(lmPvAllowed()) lmPvLoad().then(lmPvBar);   /* staging-only preview bar on every CRM screen, not just Leads */
     Promise.all(loaders).then(function(){ if(CRM_REGION_RULES_V2) applyV2Regions(); SHIPMENTS=SHIPMENTS.concat(REDIR_IN); render(); }).catch(function(e){ var vc=$('viewContent'); if(vc) vc.innerHTML='<div class="empty-state">Failed to load CRM data — '+esc(e&&e.message||e)+'</div>'; });
   }
   function setSeason(seasonId){ if(seasonId===SEASON) return; /* skip the redundant mount-time call so CRM open fetches voyages once, not twice */ SEASON=seasonId; if(MOUNTED) reload(); }
@@ -2751,12 +2779,12 @@ window.CRM = (function(){
     if(!el){ el=document.createElement('div'); el.id='lmPvBar'; el.style.cssText='position:fixed;left:50%;bottom:16px;transform:translateX(-50%);z-index:9999;background:#2b1d4a;color:#fff;border-radius:999px;padding:8px 14px;font:600 12.5px system-ui,sans-serif;display:flex;gap:10px;align-items:center;box-shadow:0 6px 24px rgba(0,0,0,.25)'; document.body.appendChild(el); }
     var pos=LM_PV?(LM_PV.position?(LM_PV.position.charAt(0).toUpperCase()+LM_PV.position.slice(1)+(LM_PV.team?', '+(LM_PV.team==='fresh'?'Fresh':'Frozen'):'')):'no team'):'';
     el.innerHTML=LM_PV
-      ? '<span>Previewing Leads as <b>'+esc(LM_PV.name)+'</b> ('+esc(pos)+') · assignments are simulated, nothing is saved</span><button style="background:#fff;color:#2b1d4a;border:0;border-radius:999px;padding:5px 12px;font:600 12px system-ui,sans-serif;cursor:pointer" onclick="CRM.lmPvOpen()">Switch person</button><button style="background:#fff;color:#2b1d4a;border:0;border-radius:999px;padding:5px 12px;font:600 12px system-ui,sans-serif;cursor:pointer" onclick="CRM.lmPvSet(null)">Exit preview</button>'
-      : '<button style="background:#fff;color:#2b1d4a;border:0;border-radius:999px;padding:5px 12px;font:600 12px system-ui,sans-serif;cursor:pointer" onclick="CRM.lmPvOpen()">View Leads as…</button>';
+      ? '<span>Previewing CRM as <b>'+esc(LM_PV.name)+'</b> ('+esc(pos)+') · assignments are simulated, nothing is saved</span><button style="background:#fff;color:#2b1d4a;border:0;border-radius:999px;padding:5px 12px;font:600 12px system-ui,sans-serif;cursor:pointer" onclick="CRM.lmPvOpen()">Switch person</button><button style="background:#fff;color:#2b1d4a;border:0;border-radius:999px;padding:5px 12px;font:600 12px system-ui,sans-serif;cursor:pointer" onclick="CRM.lmPvSet(null)">Exit preview</button>'
+      : '<button style="background:#fff;color:#2b1d4a;border:0;border-radius:999px;padding:5px 12px;font:600 12px system-ui,sans-serif;cursor:pointer" onclick="CRM.lmPvOpen()">View CRM as…</button>';
   }
   function lmPvOpen(){
     if(!lmPvAllowed()||!SB) return;
-    showDlv('View Leads as','<div class="l-form"><div class="l-formnote">Loading team…</div></div>');
+    showDlv('View CRM as','<div class="l-form"><div class="l-formnote">Loading team…</div></div>');
     SB.from('crm_team_members').select('user_id,team,position').then(function(res){
       var rows=(res&&res.data)||[], ids=rows.map(function(r){return r.user_id;});
       return SB.from('users').select('id,full_name').in('id',ids.length?ids:['00000000-0000-0000-0000-000000000000']).then(function(ur){
